@@ -9,7 +9,7 @@ from io import BytesIO
 import numpy as np
 import pandas as pd
 import streamlit as st
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 from src import config
 from src.algorithms.energy import compute_energy
@@ -43,6 +43,69 @@ def _array_to_pil(image: np.ndarray) -> Image.Image:
     else:
         array = np.clip(image * 255.0, 0, 255).astype(np.uint8)
     return Image.fromarray(array, mode="RGB")
+
+
+def _center_crop(image: np.ndarray, target_width: int, target_height: int) -> np.ndarray:
+    """Crop the center of an image to the requested dimensions."""
+    height, width = image.shape[:2]
+    if target_width > width or target_height > height:
+        raise ValueError("Crop dimensions must not exceed source dimensions.")
+
+    left = (width - target_width) // 2
+    top = (height - target_height) // 2
+    return image[top : top + target_height, left : left + target_width]
+
+
+@st.cache_data
+def _create_demo_image() -> np.ndarray:
+    """Create a demo image where center crop loses side subjects."""
+    width, height = 900, 500
+    x = np.linspace(0.0, 1.0, width, dtype=np.float32)
+    y = np.linspace(0.0, 1.0, height, dtype=np.float32)
+    xx, yy = np.meshgrid(x, y)
+
+    sky = np.stack(
+        (
+            0.66 - 0.10 * yy,
+            0.82 - 0.12 * yy,
+            0.98 - 0.08 * yy,
+        ),
+        axis=2,
+    )
+    grass = np.stack(
+        (
+            0.34 + 0.08 * xx,
+            0.62 - 0.10 * yy,
+            0.31 + 0.03 * xx,
+        ),
+        axis=2,
+    )
+    image = np.where((yy > 0.68)[..., None], grass, sky)
+    pil = _array_to_pil(image)
+    draw = ImageDraw.Draw(pil)
+    font = ImageFont.load_default()
+
+    draw.rectangle((0, 0, width - 1, height - 1), outline=(36, 48, 60), width=5)
+    draw.text((350, 44), "quiet low-energy space", fill=(88, 107, 125), font=font)
+    draw.text((360, 66), "seam carving removes this first", fill=(88, 107, 125), font=font)
+
+    draw.ellipse((60, 115, 220, 275), fill=(235, 88, 65), outline=(84, 33, 28), width=5)
+    draw.polygon([(68, 195), (212, 195), (175, 260), (105, 260)], fill=(255, 202, 74))
+    draw.rectangle((118, 290, 162, 330), fill=(112, 77, 46), outline=(54, 36, 24), width=4)
+    draw.line((115, 270, 124, 290), fill=(54, 36, 24), width=4)
+    draw.line((168, 270, 159, 290), fill=(54, 36, 24), width=4)
+    draw.text((56, 345), "LEFT SUBJECT", fill=(22, 36, 52), font=font)
+
+    draw.rectangle((695, 145, 828, 310), fill=(245, 247, 250), outline=(30, 42, 58), width=6)
+    draw.rectangle((712, 168, 811, 250), fill=(38, 122, 190), outline=(16, 55, 88), width=4)
+    draw.ellipse((735, 185, 790, 240), fill=(255, 211, 93), outline=(98, 72, 28), width=3)
+    draw.rectangle((730, 275, 795, 295), fill=(245, 153, 69), outline=(96, 54, 22), width=3)
+    draw.text((692, 345), "RIGHT SUBJECT", fill=(22, 36, 52), font=font)
+
+    for offset in range(0, width, 32):
+        draw.line((offset, 390, offset + 20, 382), fill=(70, 128, 65), width=2)
+
+    return np.asarray(pil, dtype=np.float32) / 255.0
 
 
 def _encode_image(image: Image.Image, fmt: str) -> bytes:
@@ -171,19 +234,28 @@ def _render_statistics(
         st.sidebar.metric("Processing time", format_seconds(elapsed_seconds))
 
 
-def _target_controls(width: int, height: int) -> tuple[int, int]:
+def _target_controls(
+    width: int,
+    height: int,
+    default_width: int | None = None,
+    default_height: int | None = None,
+) -> tuple[int, int]:
     """Render resizing controls and return the requested target size."""
     st.sidebar.subheader("Resize Controls")
     use_percentage = st.sidebar.checkbox("Use Percentage Mode", value=False)
     lock_aspect_ratio = st.sidebar.checkbox("Lock Aspect Ratio", value=False)
+    default_width = min(max(default_width or width, config.MIN_IMAGE_DIMENSION), width)
+    default_height = min(max(default_height or height, config.MIN_IMAGE_DIMENSION), height)
 
     if use_percentage:
-        width_percent = st.sidebar.slider("Target width (%)", 10, 100, 100, 1)
+        default_width_percent = round(default_width / width * 100)
+        default_height_percent = round(default_height / height * 100)
+        width_percent = st.sidebar.slider("Target width (%)", 10, 100, default_width_percent, 1)
         if lock_aspect_ratio:
             height_percent = width_percent
             st.sidebar.slider("Target height (%)", 10, 100, height_percent, 1, disabled=True)
         else:
-            height_percent = st.sidebar.slider("Target height (%)", 10, 100, 100, 1)
+            height_percent = st.sidebar.slider("Target height (%)", 10, 100, default_height_percent, 1)
         target_width = max(config.MIN_IMAGE_DIMENSION, round(width * width_percent / 100))
         target_height = max(config.MIN_IMAGE_DIMENSION, round(height * height_percent / 100))
     else:
@@ -191,7 +263,7 @@ def _target_controls(width: int, height: int) -> tuple[int, int]:
             "Target width (px)",
             config.MIN_IMAGE_DIMENSION,
             width,
-            width,
+            default_width,
             1,
         )
         if lock_aspect_ratio:
@@ -210,7 +282,7 @@ def _target_controls(width: int, height: int) -> tuple[int, int]:
                 "Target height (px)",
                 config.MIN_IMAGE_DIMENSION,
                 height,
-                height,
+                default_height,
                 1,
             )
 
@@ -234,13 +306,22 @@ def main() -> None:
         st.session_state.result_image = None
         st.session_state.elapsed_seconds = None
         st.session_state.conversion_snapshots = []
+        st.session_state.result_source_key = None
+        st.session_state.result_target_size = None
 
     with st.sidebar:
-        uploaded_file = st.file_uploader(
-            "Upload an image",
-            type=sorted(config.SUPPORTED_EXTENSIONS),
-            accept_multiple_files=False,
+        image_source = st.radio(
+            "Image source",
+            ("Built-in demo image", "Upload image"),
+            horizontal=False,
         )
+        uploaded_file = None
+        if image_source == "Upload image":
+            uploaded_file = st.file_uploader(
+                "Upload an image",
+                type=sorted(config.SUPPORTED_EXTENSIONS),
+                accept_multiple_files=False,
+            )
         show_seams = st.checkbox("Show Seam Visualization", value=False)
         if show_seams:
             st.info("Seam visualization adds extra computation time.")
@@ -253,21 +334,50 @@ def main() -> None:
         st.session_state.result_image = None
         st.session_state.elapsed_seconds = None
         st.session_state.conversion_snapshots = []
+        st.session_state.result_source_key = None
+        st.session_state.result_target_size = None
         st.rerun()
 
-    if uploaded_file is None:
+    if image_source == "Upload image" and uploaded_file is None:
         st.info("Upload a JPG, PNG, BMP, or WEBP image to begin.")
         return
 
-    try:
-        image_array = validate_and_load(uploaded_file, uploaded_file.name, uploaded_file.type)
-    except ImageValidationError as exc:
-        LOGGER.warning("Upload validation failed: %s", exc)
-        st.error(str(exc))
-        return
+    if image_source == "Built-in demo image":
+        image_array = _create_demo_image()
+        source_name = "seam_demo.png"
+        source_key = "demo-image"
+        default_target_width = 560
+        default_target_height = image_array.shape[0]
+        st.info(
+            "Demo mode uses side subjects and empty center space. "
+            "Click Apply Seam Carving to see the advanced crop preserve both subjects."
+        )
+    else:
+        try:
+            image_array = validate_and_load(uploaded_file, uploaded_file.name, uploaded_file.type)
+        except ImageValidationError as exc:
+            LOGGER.warning("Upload validation failed: %s", exc)
+            st.error(str(exc))
+            return
+        source_name = uploaded_file.name
+        source_key = f"upload:{uploaded_file.name}:{uploaded_file.size}"
+        default_target_width = None
+        default_target_height = None
 
     height, width = image_array.shape[:2]
-    target_width, target_height = _target_controls(width, height)
+    target_width, target_height = _target_controls(
+        width,
+        height,
+        default_width=default_target_width,
+        default_height=default_target_height,
+    )
+    target_size = (target_width, target_height)
+    if st.session_state.result_source_key != source_key:
+        st.session_state.result_image = None
+        st.session_state.elapsed_seconds = None
+        st.session_state.conversion_snapshots = []
+        st.session_state.result_source_key = source_key
+        st.session_state.result_target_size = None
     _render_statistics(image_array.shape, target_width, target_height, st.session_state.elapsed_seconds)
 
     vertical_seams, horizontal_seams = seam_counts(width, height, target_width, target_height)
@@ -342,6 +452,8 @@ def main() -> None:
             st.session_state.result_image = result
             st.session_state.elapsed_seconds = elapsed
             st.session_state.conversion_snapshots = snapshots
+            st.session_state.result_source_key = source_key
+            st.session_state.result_target_size = target_size
             progress_bar.progress(1.0)
             status.success(f"Done in {format_seconds(elapsed)}")
             st.rerun()
@@ -362,19 +474,36 @@ def main() -> None:
             st.error(f"Processing failed. Try a different image or dimensions. Details: {exc}")
 
     st.subheader("Comparison")
-    original_col, result_col = st.columns(2)
+    st.caption("Normal crop removes the image edges. Seam carving removes low-energy paths.")
+    normal_crop = _center_crop(image_array, target_width, target_height)
+    original_col, crop_col, result_col = st.columns(3)
     with original_col:
         st.image(_array_to_pil(image_array), caption=f"Original: {width} x {height}")
 
+    with crop_col:
+        st.image(
+            _array_to_pil(normal_crop),
+            caption=f"Normal center crop: {target_width} x {target_height}",
+        )
+
     with result_col:
         result_image = st.session_state.result_image
+        result_matches_current_target = st.session_state.result_target_size == target_size
         if result_image is None:
-            st.image(_array_to_pil(image_array), caption="Result appears here after processing")
+            st.image(
+                _array_to_pil(normal_crop),
+                caption="Advanced result appears here after processing",
+            )
+        elif not result_matches_current_target:
+            st.image(
+                _array_to_pil(normal_crop),
+                caption="Click Apply Seam Carving to refresh this target size",
+            )
         else:
             result_pil = _array_to_pil(result_image)
-            st.image(result_pil, caption=f"Resized: {target_width} x {target_height}")
+            st.image(result_pil, caption=f"Advanced seam crop: {target_width} x {target_height}")
 
-            base_name = sanitize_filename(uploaded_file.name)
+            base_name = sanitize_filename(source_name)
             png_name = f"{base_name}_seam_carved_{target_width}x{target_height}.png"
             jpg_name = f"{base_name}_seam_carved_{target_width}x{target_height}.jpg"
             download_col1, download_col2 = st.columns(2)

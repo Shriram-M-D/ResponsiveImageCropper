@@ -1,11 +1,13 @@
-# Responsive Image Cropper using Seam Carving
+# Responsive Image Cropper Using Seam Carving
 
-A Streamlit web application that resizes images with content-aware seam carving instead of ordinary scaling or hard cropping. Users upload an image, choose target dimensions, inspect the Sobel energy map, optionally visualize seams, compare the original and resized output, and download the result as PNG or JPEG.
+A Streamlit web application that shrinks images with content-aware seam carving instead of ordinary scaling or hard cropping. Users can try a built-in comparison demo, upload their own image, choose target dimensions, inspect the Sobel energy map, visualize seams, compare normal center crop against the advanced crop, and download the result as PNG or JPEG.
 
 ## Demo Capabilities
 
 The app is designed to make the algorithm visible during a presentation:
 
+- Built-in Demo Image provides a standard example where normal center crop removes important side subjects, while seam carving removes low-energy space from the middle.
+- Side-by-Side Comparison shows the original image, normal center crop, and advanced seam-carved crop at the same target size.
 - Algorithm Walkthrough shows the exact transformation pipeline: input image, Sobel energy map `E`, Dynamic Programming cumulative matrix `M`, minimum seam backtracking, and the image after one seam removal.
 - The walkthrough displays the recurrence used by the DP algorithm and a table of selected seam coordinates with per-pixel energy values.
 - Seam Visualization overlays a red sample of seams that will be removed from the original image.
@@ -13,9 +15,11 @@ The app is designed to make the algorithm visible during a presentation:
 
 ## Project Overview
 
-Seam carving removes connected low-energy paths of pixels from an image. Because low-energy seams usually pass through visually quiet regions, the algorithm can reduce image width or height while preserving important objects better than uniform resizing.
+Seam carving removes connected low-energy paths of pixels from an image. Because low-energy seams usually pass through visually quiet regions, the algorithm can reduce image width or height while preserving important objects better than uniform resizing or fixed center cropping.
 
 The application supports JPG, JPEG, PNG, BMP, and WEBP uploads up to 10 MB. PNG transparency is flattened to white for predictable RGB processing.
+
+This implementation focuses on reducing image dimensions. It does not enlarge images.
 
 ## DAA Concepts Used
 
@@ -58,28 +62,36 @@ The v1.0 implementation recomputes the full energy map after every seam for corr
 ```bash
 python -m venv .venv
 .venv\Scripts\activate
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
 
 On macOS/Linux, activate with:
 
 ```bash
 source .venv/bin/activate
+python -m pip install -r requirements.txt
 ```
 
 ## Running Locally
 
 ```bash
-streamlit run app.py
+python -m streamlit run app.py
 ```
 
 Then open the local URL shown by Streamlit.
 
+To see the clearest visual difference:
+
+1. Select `Built-in demo image` in the sidebar.
+2. Keep the default target size.
+3. Click `Apply Seam Carving`.
+4. Compare `Normal center crop` with `Advanced seam crop`.
+
 ## Testing
 
 ```bash
-pytest tests/ -v
-pytest tests/ --cov=src --cov-report=term-missing
+python -m pytest tests/ -v
+python -m pytest tests/ --cov=src --cov-report=term-missing
 ```
 
 ## Deployment on Streamlit Cloud
@@ -93,11 +105,12 @@ pytest tests/ --cov=src --cov-report=term-missing
 
 The dependency ranges are intentionally Python-3.14-ready because Streamlit Cloud may default new deployments to the newest supported Python runtime. If Cloud ignores `runtime.txt` and uses Python 3.14, these packages still install from wheels instead of compiling old source distributions.
 
-## Screenshots Section
+## Screenshots
 
-Add screenshots after deployment:
+Suggested screenshots after deployment:
 
 - `assets/screenshots/upload.png`
+- `assets/screenshots/built_in_demo.png`
 - `assets/screenshots/seam_visualization.png`
 - `assets/screenshots/result_comparison.png`
 - `assets/screenshots/energy_map.png`
@@ -114,6 +127,6 @@ Add screenshots after deployment:
 
 ## Resume Bullet Points
 
-- Built a content-aware image resizer using Seam Carving in Python, implementing Dynamic Programming over a Sobel energy map to identify and remove minimum-energy pixel paths.
-- Engineered a modular computer vision pipeline with NumPy, OpenCV, Pillow, and Streamlit, including seam visualization, energy heatmaps, robust upload validation, and downloadable PNG/JPEG outputs.
+- Built a content-aware image cropper using Seam Carving in Python, implementing Dynamic Programming over a Sobel energy map to identify and remove minimum-energy pixel paths.
+- Engineered a modular computer vision pipeline with NumPy, OpenCV, Pillow, and Streamlit, including a normal-vs-advanced comparison demo, seam visualization, energy heatmaps, robust upload validation, and downloadable PNG/JPEG outputs.
 - Added pytest coverage for energy generation, seam extraction, seam removal, image loading, visualization, and end-to-end resizing behavior.
