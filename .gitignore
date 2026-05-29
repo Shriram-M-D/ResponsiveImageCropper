@@ -16,3 +16,10 @@ streamlit*.log
 
 .DS_Store
 Thumbs.db
+
+report_assets/
+
+tools/
+
+*.docx
+
