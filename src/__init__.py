@@ -1,0 +1,1 @@
+"""Responsive image cropper package."""
