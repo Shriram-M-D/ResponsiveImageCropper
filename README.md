@@ -88,7 +88,10 @@ pytest tests/ --cov=src --cov-report=term-missing
 2. Visit [Streamlit Community Cloud](https://share.streamlit.io/).
 3. Select the repository and branch.
 4. Set the main file path to `app.py`.
-5. Deploy. Streamlit Cloud installs `requirements.txt` and uses `runtime.txt` for Python 3.11.
+5. In Advanced settings, select Python 3.11 or newer.
+6. Deploy. Streamlit Cloud installs `requirements.txt`.
+
+The dependency ranges are intentionally Python-3.14-ready because Streamlit Cloud may default new deployments to the newest supported Python runtime. If Cloud ignores `runtime.txt` and uses Python 3.14, these packages still install from wheels instead of compiling old source distributions.
 
 ## Screenshots Section
 
