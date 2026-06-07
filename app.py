@@ -6,6 +6,8 @@ import logging
 import time
 from io import BytesIO
 
+import cv2
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -13,12 +15,20 @@ from PIL import Image, ImageDraw, ImageFont
 
 from src import config
 from src.algorithms.energy import compute_energy
+from src.algorithms.object_aware_energy import compute_object_aware_energy
+from src.algorithms.object_detector import (
+    create_object_mask,
+    detect_objects,
+    generate_importance_map,
+    visualize_detected_objects,
+)
 from src.algorithms.seam_finder import build_cost_matrix, find_horizontal_seam, find_vertical_seam
 from src.algorithms.seam_remover import (
     remove_horizontal_seam,
     remove_vertical_seam,
     seam_carve,
 )
+from src.evaluation.comparison import generate_research_comparison, object_aware_seam_carve
 from src.utils.image_loader import ImageValidationError, sanitize_filename, validate_and_load
 from src.utils.metrics import format_seconds, image_dimensions, seam_counts
 from src.utils.visualizer import (
@@ -54,6 +64,193 @@ def _center_crop(image: np.ndarray, target_width: int, target_height: int) -> np
     left = (width - target_width) // 2
     top = (height - target_height) // 2
     return image[top : top + target_height, left : left + target_width]
+
+
+def _mask_to_pil(mask: np.ndarray) -> Image.Image:
+    """Render a boolean mask as an RGB PIL image."""
+    mask_uint8 = (mask.astype(np.uint8) * 255)
+    rgb = np.stack((mask_uint8, mask_uint8, mask_uint8), axis=2)
+    return Image.fromarray(rgb, mode="RGB")
+
+
+def _matplotlib_bar_chart(metric_table: pd.DataFrame, metric: str) -> plt.Figure:
+    """Create a compact metric chart for the research dashboard."""
+    fig, ax = plt.subplots(figsize=(7, 3))
+    ax.bar(metric_table["Method"], metric_table[metric], color=["#2563EB", "#059669", "#DC2626"])
+    ax.set_title(metric)
+    ax.tick_params(axis="x", labelrotation=25)
+    ax.grid(axis="y", alpha=0.25)
+    fig.tight_layout()
+    return fig
+
+
+@st.cache_data(show_spinner=False)
+def _cached_research_comparison(
+    image_array: np.ndarray,
+    target_width: int,
+    target_height: int,
+    lambda_value: float,
+):
+    """Cache expensive research comparisons across Streamlit reruns."""
+    return generate_research_comparison(
+        image_array,
+        target_width=target_width,
+        target_height=target_height,
+        lambda_value=lambda_value,
+    )
+
+
+def _prepare_research_preview(
+    image_array: np.ndarray,
+    target_width: int,
+    target_height: int,
+    max_dimension: int,
+) -> tuple[np.ndarray, int, int, float]:
+    """Downscale research-mode work so live evaluation stays responsive."""
+    height, width = image_array.shape[:2]
+    scale = min(1.0, max_dimension / max(height, width))
+    if scale >= 0.999:
+        return image_array, target_width, target_height, 1.0
+
+    preview_width = max(config.MIN_IMAGE_DIMENSION, int(round(width * scale)))
+    preview_height = max(config.MIN_IMAGE_DIMENSION, int(round(height * scale)))
+    preview_target_width = max(config.MIN_IMAGE_DIMENSION, int(round(target_width * scale)))
+    preview_target_height = max(config.MIN_IMAGE_DIMENSION, int(round(target_height * scale)))
+    preview_target_width = min(preview_target_width, preview_width)
+    preview_target_height = min(preview_target_height, preview_height)
+
+    preview = cv2.resize(
+        image_array.astype(np.float32, copy=False),
+        (preview_width, preview_height),
+        interpolation=cv2.INTER_AREA,
+    )
+    return np.clip(preview, 0.0, 1.0).astype(np.float32), preview_target_width, preview_target_height, scale
+
+
+def _fast_processing_image(
+    image_array: np.ndarray,
+    target_width: int,
+    target_height: int,
+    max_dimension: int,
+) -> tuple[np.ndarray, int, int, float]:
+    """Create a smaller working image for fast interactive seam carving."""
+    return _prepare_research_preview(
+        image_array,
+        target_width,
+        target_height,
+        max_dimension,
+    )
+
+
+def _upscale_fast_result(
+    image_array: np.ndarray,
+    target_width: int,
+    target_height: int,
+) -> np.ndarray:
+    """Resize a fast-preview seam-carved result to the requested output size."""
+    if image_array.shape[1] == target_width and image_array.shape[0] == target_height:
+        return image_array
+    resized = cv2.resize(
+        image_array.astype(np.float32, copy=False),
+        (target_width, target_height),
+        interpolation=cv2.INTER_CUBIC,
+    )
+    return np.clip(resized, 0.0, 1.0).astype(np.float32)
+
+
+def _render_object_visualizations(image_array: np.ndarray, lambda_value: float) -> None:
+    """Render detection and object-aware energy visualizations."""
+    st.subheader("Object-Aware Visualizations")
+    detections = detect_objects(image_array)
+    mask = create_object_mask(image_array, detections=detections)
+    importance = generate_importance_map(image_array, mask=mask)
+    object_energy = compute_object_aware_energy(
+        image_array,
+        lambda_value=lambda_value,
+        detections=detections,
+        return_components=True,
+    )
+
+    cols = st.columns(5)
+    cols[0].image(visualize_detected_objects(image_array, detections), caption="Detected Objects")
+    cols[1].image(_mask_to_pil(mask), caption="Object Mask")
+    cols[2].image(energy_to_heatmap(importance), caption="Importance Map")
+    cols[3].image(energy_to_heatmap(object_energy.energy), caption="Object-Aware Energy")
+    cols[4].image(_mask_to_pil(object_energy.object_mask), caption="Protected Regions")
+
+    if detections:
+        detection_table = pd.DataFrame(
+            {
+                "Label": [d.label for d in detections],
+                "Confidence": [d.confidence for d in detections],
+                "Detector": [d.detector for d in detections],
+                "BBox": [d.bbox for d in detections],
+            }
+        )
+        with st.expander("Detected object details"):
+            st.dataframe(detection_table, use_container_width=True)
+    else:
+        st.caption("No protected objects were detected; object-aware energy falls back to Sobel energy.")
+
+
+def _render_research_dashboard(
+    image_array: np.ndarray,
+    target_width: int,
+    target_height: int,
+    lambda_value: float,
+    max_eval_dimension: int,
+) -> None:
+    """Render four-way comparison, metric table, rankings, and charts."""
+    st.subheader("Research Evaluation Dashboard")
+    preview_image, preview_target_width, preview_target_height, preview_scale = _prepare_research_preview(
+        image_array,
+        target_width,
+        target_height,
+        max_eval_dimension,
+    )
+    if preview_scale < 1.0:
+        st.caption(
+            "Fast research preview: metrics and comparison images are computed at "
+            f"{preview_image.shape[1]} x {preview_image.shape[0]} "
+            f"(scale {preview_scale:.2f}) for interactive evaluation speed."
+        )
+
+    with st.spinner("Generating research comparison outputs and metrics..."):
+        results, ranking_table = _cached_research_comparison(
+            preview_image,
+            preview_target_width,
+            preview_target_height,
+            lambda_value,
+        )
+
+    output_cols = st.columns(len(results))
+    for column, result in zip(output_cols, results):
+        with column:
+            st.image(
+                _array_to_pil(result.image),
+                caption=f"{result.method}: {preview_target_width} x {preview_target_height}",
+            )
+            st.caption(f"Runtime: {format_seconds(result.elapsed_seconds)}")
+
+    st.markdown("**Ranking Table**")
+    display_table = ranking_table.copy()
+    numeric_cols = [col for col in display_table.columns if col != "Method"]
+    display_table[numeric_cols] = display_table[numeric_cols].round(4)
+    st.dataframe(display_table, use_container_width=True, hide_index=True)
+
+    if not ranking_table.empty:
+        winner = str(ranking_table.iloc[0]["Method"])
+        winner_score = float(ranking_table.iloc[0]["Overall Score"])
+        st.success(f"Best-performing method: {winner} (overall score {winner_score:.3f})")
+
+        chart_cols = st.columns(3)
+        for column, metric in zip(chart_cols, ("Object Score", "SSIM", "Edge Score")):
+            fig = _matplotlib_bar_chart(ranking_table, metric)
+            column.pyplot(fig, clear_figure=True)
+        chart_cols_2 = st.columns(3)
+        for column, metric in zip(chart_cols_2, ("PSNR", "Damage Score", "Overall Score")):
+            fig = _matplotlib_bar_chart(ranking_table, metric)
+            column.pyplot(fig, clear_figure=True)
 
 
 @st.cache_data
@@ -308,6 +505,7 @@ def main() -> None:
         st.session_state.conversion_snapshots = []
         st.session_state.result_source_key = None
         st.session_state.result_target_size = None
+        st.session_state.result_mode = None
 
     with st.sidebar:
         image_source = st.radio(
@@ -326,6 +524,30 @@ def main() -> None:
         if show_seams:
             st.info("Seam visualization adds extra computation time.")
         show_energy = st.checkbox("Show Energy Map", value=False)
+        object_aware_mode = st.checkbox("Object-Aware Mode", value=False)
+        research_mode = st.checkbox("Research Evaluation Mode", value=False)
+        lambda_value = st.slider("Object protection lambda", 0, 5000, 1000, 100)
+        fast_processing = st.checkbox("Fast Processing Mode", value=True)
+        max_processing_dimension = 360
+        if fast_processing:
+            max_processing_dimension = st.slider(
+                "Processing max dimension",
+                180,
+                1200,
+                360,
+                20,
+                help="Uses a smaller working copy for fast interaction, then returns the requested output size.",
+            )
+        max_eval_dimension = 360
+        if research_mode:
+            max_eval_dimension = st.slider(
+                "Research preview max dimension",
+                180,
+                900,
+                220,
+                20,
+                help="Lower values make the dashboard much faster. The main Apply button still uses the selected image size.",
+            )
         show_walkthrough = st.checkbox("Show Algorithm Walkthrough", value=True)
         capture_timeline = st.checkbox("Capture Conversion Timeline", value=True)
         reset_clicked = st.button("Reset")
@@ -336,6 +558,7 @@ def main() -> None:
         st.session_state.conversion_snapshots = []
         st.session_state.result_source_key = None
         st.session_state.result_target_size = None
+        st.session_state.result_mode = None
         st.rerun()
 
     if image_source == "Upload image" and uploaded_file is None:
@@ -372,12 +595,21 @@ def main() -> None:
         default_height=default_target_height,
     )
     target_size = (target_width, target_height)
-    if st.session_state.result_source_key != source_key:
+    active_mode_key = (
+        f"{'object' if object_aware_mode else 'standard'}:"
+        f"{lambda_value if object_aware_mode else 0}:"
+        f"{'fast' if fast_processing else 'full'}:{max_processing_dimension if fast_processing else 0}"
+    )
+    if (
+        st.session_state.result_source_key != source_key
+        or st.session_state.result_mode != active_mode_key
+    ):
         st.session_state.result_image = None
         st.session_state.elapsed_seconds = None
         st.session_state.conversion_snapshots = []
         st.session_state.result_source_key = source_key
         st.session_state.result_target_size = None
+        st.session_state.result_mode = active_mode_key
     _render_statistics(image_array.shape, target_width, target_height, st.session_state.elapsed_seconds)
 
     vertical_seams, horizontal_seams = seam_counts(width, height, target_width, target_height)
@@ -393,9 +625,11 @@ def main() -> None:
         try:
             st.subheader("Energy Map")
             st.image(energy_to_heatmap(compute_energy(image_array)), caption="Sobel energy heatmap")
+            if object_aware_mode or research_mode:
+                _render_object_visualizations(image_array, float(lambda_value))
         except Exception as exc:  # pragma: no cover - defensive UI guard
-                LOGGER.exception("Energy map rendering failed")
-                st.error(f"Could not render energy map: {exc}")
+            LOGGER.exception("Energy map rendering failed")
+            st.error(f"Could not render energy map: {exc}")
 
     if show_walkthrough:
         try:
@@ -435,27 +669,68 @@ def main() -> None:
                 status.write(f"Removed {done} of {total} seams...")
 
         def capture_snapshot(done: int, total: int, current_image: np.ndarray) -> None:
-            if capture_timeline and done in milestones:
+            active_milestones = milestones if total == total_seams else _snapshot_milestones(total)
+            if capture_timeline and done in active_milestones:
                 snapshots.append((done, total, current_image.copy()))
 
         try:
-            with st.spinner("Removing low-energy seams..."):
+            spinner_text = (
+                "Removing seams while protecting detected objects..."
+                if object_aware_mode
+                else "Removing low-energy seams..."
+            )
+            with st.spinner(spinner_text):
                 start_time = time.perf_counter()
-                result = seam_carve(
-                    image_array,
-                    target_width=target_width,
-                    target_height=target_height,
-                    progress_callback=update_progress,
-                    snapshot_callback=capture_snapshot,
-                )
+                processing_image = image_array
+                processing_target_width = target_width
+                processing_target_height = target_height
+                processing_scale = 1.0
+                if fast_processing:
+                    (
+                        processing_image,
+                        processing_target_width,
+                        processing_target_height,
+                        processing_scale,
+                    ) = _fast_processing_image(
+                        image_array,
+                        target_width,
+                        target_height,
+                        max_processing_dimension,
+                    )
+
+                if object_aware_mode:
+                    result = object_aware_seam_carve(
+                        processing_image,
+                        target_width=processing_target_width,
+                        target_height=processing_target_height,
+                        lambda_value=float(lambda_value),
+                        progress_callback=update_progress,
+                        snapshot_callback=capture_snapshot,
+                    )
+                else:
+                    result = seam_carve(
+                        processing_image,
+                        target_width=processing_target_width,
+                        target_height=processing_target_height,
+                        progress_callback=update_progress,
+                        snapshot_callback=capture_snapshot,
+                    )
+                if processing_scale < 1.0:
+                    result = _upscale_fast_result(result, target_width, target_height)
                 elapsed = time.perf_counter() - start_time
             st.session_state.result_image = result
             st.session_state.elapsed_seconds = elapsed
             st.session_state.conversion_snapshots = snapshots
             st.session_state.result_source_key = source_key
             st.session_state.result_target_size = target_size
+            st.session_state.result_mode = active_mode_key
             progress_bar.progress(1.0)
-            status.success(f"Done in {format_seconds(elapsed)}")
+            if fast_processing and processing_scale < 1.0:
+                status.success(
+                    f"Done in {format_seconds(elapsed)} using fast {processing_scale:.2f}x processing."
+                )
+            else:
+                status.success(f"Done in {format_seconds(elapsed)}")
             st.rerun()
         except MemoryError:
             LOGGER.exception("Memory exhausted during seam carving")
@@ -474,7 +749,20 @@ def main() -> None:
             st.error(f"Processing failed. Try a different image or dimensions. Details: {exc}")
 
     st.subheader("Comparison")
-    st.caption("Normal crop removes the image edges. Seam carving removes low-energy paths.")
+    st.caption("Crop and seam carving expose trade-offs between geometry and content preservation.")
+    if research_mode and total_seams > 0:
+        try:
+            _render_research_dashboard(
+                image_array,
+                target_width=target_width,
+                target_height=target_height,
+                lambda_value=float(lambda_value),
+                max_eval_dimension=max_eval_dimension,
+            )
+        except Exception as exc:  # pragma: no cover - defensive UI guard
+            LOGGER.exception("Research evaluation failed")
+            st.error(f"Research evaluation failed: {exc}")
+
     normal_crop = _center_crop(image_array, target_width, target_height)
     original_col, crop_col, result_col = st.columns(3)
     with original_col:
@@ -501,7 +789,8 @@ def main() -> None:
             )
         else:
             result_pil = _array_to_pil(result_image)
-            st.image(result_pil, caption=f"Advanced seam crop: {target_width} x {target_height}")
+            result_label = "Object-aware seam crop" if object_aware_mode else "Advanced seam crop"
+            st.image(result_pil, caption=f"{result_label}: {target_width} x {target_height}")
 
             base_name = sanitize_filename(source_name)
             png_name = f"{base_name}_seam_carved_{target_width}x{target_height}.png"

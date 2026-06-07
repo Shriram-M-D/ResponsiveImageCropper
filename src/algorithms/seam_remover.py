@@ -11,6 +11,7 @@ from src.algorithms.seam_finder import find_horizontal_seam, find_vertical_seam
 
 ProgressCallback = Callable[[int, int], None]
 SnapshotCallback = Callable[[int, int, np.ndarray], None]
+EnergyFunction = Callable[[np.ndarray], np.ndarray]
 
 
 def _validate_image(image: np.ndarray) -> np.ndarray:
@@ -73,6 +74,7 @@ def seam_carve(
     target_height: int,
     progress_callback: ProgressCallback | None = None,
     snapshot_callback: SnapshotCallback | None = None,
+    energy_function: EnergyFunction = compute_energy,
 ) -> np.ndarray:
     """Resize an image by iteratively removing vertical then horizontal seams."""
     carved = _validate_image(image).copy()
@@ -88,7 +90,7 @@ def seam_carve(
     completed = 0
 
     for _ in range(vertical_to_remove):
-        energy = compute_energy(carved)
+        energy = energy_function(carved)
         seam = find_vertical_seam(energy)
         carved = remove_vertical_seam(carved, seam)
         completed += 1
@@ -98,7 +100,7 @@ def seam_carve(
             snapshot_callback(completed, total, carved)
 
     for _ in range(horizontal_to_remove):
-        energy = compute_energy(carved)
+        energy = energy_function(carved)
         seam = find_horizontal_seam(energy)
         carved = remove_horizontal_seam(carved, seam)
         completed += 1

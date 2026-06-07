@@ -4,6 +4,49 @@ from __future__ import annotations
 
 import numpy as np
 
+try:  # pragma: no cover - exercised when numba is installed locally
+    from numba import njit
+except Exception:  # pragma: no cover - optional acceleration
+    njit = None
+
+
+if njit is not None:  # pragma: no branch
+
+    @njit(cache=True)
+    def _find_vertical_seam_jit(energy: np.ndarray) -> np.ndarray:
+        height, width = energy.shape
+        cost = np.empty((height, width), dtype=np.float64)
+        parent = np.zeros((height, width), dtype=np.int8)
+
+        for col in range(width):
+            cost[0, col] = energy[0, col]
+
+        for row in range(1, height):
+            for col in range(width):
+                best_col = col
+                best_cost = cost[row - 1, col]
+                if col > 0 and cost[row - 1, col - 1] < best_cost:
+                    best_col = col - 1
+                    best_cost = cost[row - 1, col - 1]
+                if col < width - 1 and cost[row - 1, col + 1] < best_cost:
+                    best_col = col + 1
+                    best_cost = cost[row - 1, col + 1]
+                parent[row, col] = best_col - col
+                cost[row, col] = energy[row, col] + best_cost
+
+        seam = np.empty(height, dtype=np.int32)
+        best_last_col = 0
+        best_last_cost = cost[height - 1, 0]
+        for col in range(1, width):
+            if cost[height - 1, col] < best_last_cost:
+                best_last_col = col
+                best_last_cost = cost[height - 1, col]
+        seam[height - 1] = best_last_col
+
+        for row in range(height - 1, 0, -1):
+            seam[row - 1] = seam[row] + parent[row, seam[row]]
+        return seam
+
 
 def _validate_energy(energy: np.ndarray) -> np.ndarray:
     """Validate an energy map and return it as float64."""
@@ -62,6 +105,9 @@ def _backtrack_vertical(cost: np.ndarray, parent: np.ndarray) -> np.ndarray:
 
 def find_vertical_seam(energy: np.ndarray) -> np.ndarray:
     """Return the minimum-energy vertical seam as one column index per row."""
+    energy_float = _validate_energy(energy)
+    if njit is not None:
+        return _find_vertical_seam_jit(np.ascontiguousarray(energy_float))
     cost, parent = build_cost_matrix(energy)
     return _backtrack_vertical(cost, parent)
 
